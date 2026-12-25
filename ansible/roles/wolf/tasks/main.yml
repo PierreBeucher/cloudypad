@@ -2,12 +2,57 @@
 #
 # Generic configs
 #
-- name: Install linux-modules-extra package
+# The exact kernel ABI package may not be available in apt (e.g. latest AMI
+# ships a kernel ahead of the published archive packages). Prefer the exact
+# package matching the running kernel, otherwise fall back to the kernel
+# flavour meta-package (linux-modules-extra-aws, -azure, ...), and finally
+# skip with a warning instead of failing provisioning.
+- name: Update apt cache before linux-modules-extra lookup
+  become: true
+  apt:
+    update_cache: true
+
+- name: Check exact linux-modules-extra package availability
+  become: true
+  command: "apt-cache show linux-modules-extra-{{ ansible_kernel }}"
+  register: linux_modules_extra_exact_check
+  changed_when: false
+  failed_when: false
+
+- name: Check linux-modules-extra flavour meta-package availability
+  become: true
+  command: "apt-cache show linux-modules-extra-{{ ansible_kernel.split('-') | last }}"
+  register: linux_modules_extra_meta_check
+  changed_when: false
+  failed_when: false
+  when: linux_modules_extra_exact_check.rc != 0
+
+- name: Install exact linux-modules-extra package
   become: true
   apt:
     name: "linux-modules-extra-{{ ansible_kernel }}"
     state: present
-    update_cache: true
+  when: linux_modules_extra_exact_check.rc == 0
+
+- name: Install linux-modules-extra meta-package
+  become: true
+  apt:
+    name: "linux-modules-extra-{{ ansible_kernel.split('-') | last }}"
+    state: present
+  when:
+    - linux_modules_extra_exact_check.rc != 0
+    - (linux_modules_extra_meta_check.rc | default(1)) == 0
+
+- name: Warn if no compatible linux-modules-extra package is available
+  debug:
+    msg: >-
+      Neither linux-modules-extra-{{ ansible_kernel }} nor
+      linux-modules-extra-{{ ansible_kernel.split('-') | last }} is available
+      from apt. Skipping linux-modules-extra installation; required kernel
+      modules may be missing.
+  when:
+    - linux_modules_extra_exact_check.rc != 0
+    - (linux_modules_extra_meta_check.rc | default(1)) != 0
 
 - name: Ensure uinput module enabled
   community.general.modprobe:
